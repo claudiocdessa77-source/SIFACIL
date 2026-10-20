@@ -341,7 +341,7 @@
     <div class="logo">SF</div>
     <div>
       <h1>Sistema de Facilitação</h1>
-      <p>Controle de Carências — NTE 26 / CEEPLT-CPM</p>
+      <p>Controle de Carências — NTE 26 / CPM</p>
     </div>
   </div>
   <div class="meta">
@@ -574,6 +574,12 @@
           <h3>Reserva por Acúmulo de Carga (≥10h)</h3>
           <p>Agrupa disciplinas da mesma Área (Educação Básica) ou do mesmo Eixo/Curso (Educação Profissional) dentro de cada unidade e sinaliza os grupos cujo somatório de carga horária atinge 10h ou mais, indicados para reserva.</p>
         </div>
+        <div class="report-card" data-report="sugestivas">
+          <span class="badge-cat cat-carencias">CARÊNCIAS</span>
+          <div class="rc-icon">💡</div>
+          <h3>Sugestivas a Reserva (≥10h) — sem as já reservadas</h3>
+          <p>Mesmo critério do relatório de Acúmulo de Carga, porém exibindo apenas as disciplinas ainda <b>não reservadas</b> (SUGESTIVA A RESERVA). Linhas já RESERVADAS são retiradas.</p>
+        </div>
         <div class="report-card" data-report="hierarquia">
           <span class="badge-cat cat-carencias">CARÊNCIAS</span>
           <div class="rc-icon">🗂️</div>
@@ -624,11 +630,12 @@
         </div>
       </div>
       <div class="card pad" style="margin-bottom:16px;">
-        <h2 class="section-title">Reserva por Acúmulo de Carga — Grupos com total ≥ 10h</h2>
+        <h2 class="section-title" id="acmTitulo">Reserva por Acúmulo de Carga — Grupos com total ≥ 10h</h2>
         <p class="section-sub">
           Critério: em cada unidade escolar (mesmo NTE, Município e Cód. Unidade), disciplinas da <b>mesma Área</b> (quando Educação Básica) ou do <b>mesmo Eixo + Curso</b>
-          (quando Educação Profissional) têm sua carga horária somada. Grupos cujo total atinja 10h ou mais recebem o status <b>SUGESTIVA A RESERVA</b>.
+          (quando Educação Profissional) têm sua carga horária somada. No Eixo <b>Gestão e Negócios</b> a soma é feita por <b>Eixo</b>, reunindo todos os cursos da unidade. Grupos cujo total atinja 10h ou mais recebem o status <b>SUGESTIVA A RESERVA</b>.
           Linhas cuja Reserva já esteja marcada como <b>RESERVADA</b> mantêm esse status.
+          <span id="acmNotaSug" style="display:none;"><br><b>Visão “Sugestivas”:</b> as linhas já RESERVADAS foram retiradas; os grupos listados são os que ainda possuem disciplinas a reservar (a carga do grupo considera todas as disciplinas do acúmulo).</span>
         </p>
         <div class="kpi-grid" style="margin-top:14px;margin-bottom:0;">
           <div class="kpi"><div class="label">Grupos ≥ 10h</div><div class="value" id="acmGrupos">0</div></div>
@@ -2301,7 +2308,7 @@ function showReportList(){
   REPORT_PANELS.forEach(id=> document.getElementById(id).style.display = "none");
 }
 function showReport(name){
-  const precisaCarencias = ["acumulo10","hierarquia","motivo","unidade"].includes(name);
+  const precisaCarencias = ["acumulo10","sugestivas","hierarquia","motivo","unidade"].includes(name);
   const precisaReservas = ["reservasUnidade"].includes(name);
   if(precisaCarencias && !STATE.records.length){
     alert("Carregue a planilha de Carências na aba Importar antes de gerar este relatório.");
@@ -2313,7 +2320,8 @@ function showReport(name){
   }
   document.getElementById("reportList").style.display = "none";
   REPORT_PANELS.forEach(id=> document.getElementById(id).style.display = "none");
-  if(name === "acumulo10"){
+  if(name === "acumulo10" || name === "sugestivas"){
+    acumuloEscopo = name === "sugestivas" ? "sugestivas" : "todos";
     document.getElementById("report-acumulo10").style.display = "block";
     renderAcumulo10();
   } else if(name === "hierarquia"){
@@ -2338,10 +2346,18 @@ function showReport(name){
 /* =========================================================
    RELATÓRIO: Reserva por Acúmulo de Carga (≥10h)
 ========================================================= */
+let acumuloEscopo = "todos"; // "todos" | "sugestivas"
+function isGestaoNegocios(r){
+  return normalizeHeader(r.eixo||"").replace(/\s+/g," ").includes("GESTAO E NEGOCIOS");
+}
+function grupoChaveAcumulo(r){
+  if(isGestaoNegocios(r)) return `${r.codUnidade}|PROF|${r.eixo}|*EIXO*`;
+  return r._grupoChave;
+}
 function computeAcumulo10(){
   const groups = {};
   STATE.records.forEach(r=>{
-    const key = r._grupoChave;
+    const key = grupoChaveAcumulo(r);
     if(!groups[key]){
       groups[key] = {
         key,
@@ -2350,7 +2366,8 @@ function computeAcumulo10(){
         uee: r.uee,
         municipio: r.municipio,
         nte: r.nte,
-        label: r._grupoLabel,
+        label: isGestaoNegocios(r) ? r.eixo : r._grupoLabel,
+        porEixo: isGestaoNegocios(r),
         eixo: r.eixo, curso: r.curso, area: r.area,
         rows: [],
         total: 0
@@ -2358,6 +2375,13 @@ function computeAcumulo10(){
     }
     groups[key].rows.push(r);
     groups[key].total += r.total;
+  });
+  Object.values(groups).forEach(g=>{
+    if(g.porEixo){
+      const cursos = [...new Set(g.rows.map(r=>(r.curso||"").trim()).filter(Boolean))];
+      g.cursos = cursos;
+      g.curso = cursos.join(" + ");
+    }
   });
   const qualifying = Object.values(groups).filter(g => g.total >= 10);
   qualifying.sort((a,b)=> b.total - a.total);
@@ -2375,7 +2399,17 @@ function isEducacaoEspecial(g){
 }
 
 function renderAcumulo10(){
-  const todosGrupos = computeAcumulo10();
+  let todosGrupos = computeAcumulo10();
+  const sug = acumuloEscopo === "sugestivas";
+  if(sug){
+    todosGrupos = todosGrupos
+      .map(g=> ({...g, rows: g.rows.filter(r=>!isReservada(r))}))
+      .filter(g=> g.rows.length > 0);
+  }
+  document.getElementById("acmTitulo").textContent = sug
+    ? "Sugestivas a Reserva — Grupos ≥ 10h (sem as já reservadas)"
+    : "Reserva por Acúmulo de Carga — Grupos com total ≥ 10h";
+  document.getElementById("acmNotaSug").style.display = sug ? "inline" : "none";
   const container = document.getElementById("acumuloGroups");
   const emptyEl = document.getElementById("acumuloEmpty");
 
@@ -2400,7 +2434,7 @@ function renderAcumulo10(){
   });
 
   const totalVagas = groups.reduce((s,g)=>s+g.rows.length,0);
-  const totalCarga = groups.reduce((s,g)=>s+g.total,0);
+  const totalCarga = groups.reduce((s,g)=> s + (sug ? g.rows.reduce((a,r)=>a+r.total,0) : g.total),0);
   const pendentes = groups.reduce((s,g)=> s + g.rows.filter(r=>!isReservada(r)).length, 0);
 
   document.getElementById("acmGrupos").textContent = groups.length;
@@ -2421,7 +2455,9 @@ function renderAcumulo10(){
   container.innerHTML = groups.map((g, gi)=>{
     const pendentesGrupo = g.rows.filter(r=>!isReservada(r)).length;
     const modalidadeTag = g.modalidade === "Profissional"
-      ? `Educação Profissional — Eixo: <b>${escapeHtml(g.eixo)}</b> · Curso: <b>${escapeHtml(g.curso)}</b>`
+      ? (g.porEixo
+          ? `Educação Profissional — Eixo: <b>${escapeHtml(g.eixo)}</b> · soma por Eixo (cursos: <b>${escapeHtml(g.curso)}</b>)`
+          : `Educação Profissional — Eixo: <b>${escapeHtml(g.eixo)}</b> · Curso: <b>${escapeHtml(g.curso)}</b>`)
       : `Educação Básica — Área: <b>${escapeHtml(g.area)}</b>`;
 
     const rowsHtml = g.rows
@@ -2429,7 +2465,7 @@ function renderAcumulo10(){
       .map(r=>{
         const already = isReservada(r);
         return `<tr class="${already?'already':''}">
-          <td>${escapeHtml(r.disciplina)}</td>
+          <td>${escapeHtml(r.disciplina)}${g.porEixo && r.curso ? `<br><small style="color:var(--muted);">${escapeHtml(r.curso)}</small>` : ""}</td>
           <td>${escapeHtml(r.motivo)}</td>
           <td>${escapeHtml(r.servidor) || "—"}</td>
           <td>${matriculaCell(r.cadastro)}</td>
@@ -2446,11 +2482,11 @@ function renderAcumulo10(){
           <div class="gtitle">${escapeHtml(g.uee)} <span style="color:var(--muted);font-weight:500;">— ${escapeHtml(g.municipio)} · Cód. ${codCell(g.codUnidade)}</span></div>
           <div class="gsub">${modalidadeTag} · ${g.rows.length} disciplina(s) · ${pendentesGrupo > 0 ? `<span style="color:var(--warn);font-weight:700;">${pendentesGrupo} pendente(s)</span>` : `<span style="color:var(--ok);font-weight:700;">tudo reservado</span>`}</div>
         </div>
-        <div class="gtotal">${g.total}h<small>carga total</small></div>
+        <div class="gtotal">${g.total}h<small>carga do grupo</small></div>
       </div>
       <div class="group-body" id="gbody-${gi}">
         <table class="detail">
-          <thead><tr><th>Disciplina</th><th>Motivo</th><th>Servidor</th><th>Matrícula</th><th>MAT</th><th>VESP</th><th>NOT</th><th>Total</th><th>Status</th></tr></thead>
+          <thead><tr><th>Disciplina${g.porEixo?" / Curso":""}</th><th>Motivo</th><th>Servidor</th><th>Matrícula</th><th>MAT</th><th>VESP</th><th>NOT</th><th>Total</th><th>Status</th></tr></thead>
           <tbody>${rowsHtml}</tbody>
         </table>
       </div>
@@ -2478,7 +2514,7 @@ function renderAcumulo10(){
         ]);
       });
     });
-    downloadCsv("relatorio_acumulo_10h.csv", rows);
+    downloadCsv(sug ? "relatorio_sugestivas_reserva_10h.csv" : "relatorio_acumulo_10h.csv", rows);
   };
 }
 
