@@ -188,6 +188,11 @@
   table.detail tr.bloco-hachura td{
     background-image: repeating-linear-gradient(135deg, rgba(18,39,68,0.05) 0px, rgba(18,39,68,0.05) 5px, transparent 5px, transparent 11px);
   }
+  .btn-marca{margin-left:10px;padding:3px 11px;border-radius:20px;border:1.5px solid var(--border);background:#fff;color:var(--muted);font-size:11px;font-weight:700;cursor:pointer;vertical-align:middle;font-family:inherit;}
+  .btn-marca:hover{border-color:var(--ok);color:var(--ok);}
+  .btn-marca.on{background:#1e9e5a;border-color:#1e9e5a;color:#fff;}
+  .group-card.marcado{border-left:4px solid #1e9e5a;}
+  @media print{ .btn-marca:not(.on){display:none !important;} .btn-marca.on{-webkit-print-color-adjust:exact;print-color-adjust:exact;} }
   .pill{padding:2px 8px;border-radius:20px;font-size:10.5px;font-weight:700;}
   .pill-yes{background:var(--ok-bg);color:var(--ok);}
   .pill-no{background:var(--warn-bg);color:var(--warn);}
@@ -1042,6 +1047,31 @@ async function loadStateReservasCloud(){
       try{ localStorage.setItem(RESERVAS_STORAGE_KEY, JSON.stringify(STATE_RESERVAS)); }catch(e){}
     }
   }
+}
+/* Marcações manuais de "RESERVADO" (botão no relatório de Acúmulo) — sincronizadas na nuvem */
+const MARCAS_STORAGE_KEY = "sf_marcas_v1";
+let STATE_MARCAS = { items: {}, updatedAt: null };
+function loadStateMarcas(){
+  try{
+    const raw = localStorage.getItem(MARCAS_STORAGE_KEY);
+    if(raw){ const p = JSON.parse(raw); if(p && p.items) STATE_MARCAS = p; }
+  }catch(e){}
+}
+function saveStateMarcas(){
+  STATE_MARCAS.updatedAt = new Date().toISOString();
+  try{ localStorage.setItem(MARCAS_STORAGE_KEY, JSON.stringify(STATE_MARCAS)); }catch(e){}
+  cloudSave("marcas", STATE_MARCAS);
+}
+function estaMarcado(key){ return !!(STATE_MARCAS.items && STATE_MARCAS.items[key]); }
+function alternarMarca(gi, ev){
+  if(ev) ev.stopPropagation();
+  const g = acumuloGruposTela[gi]; if(!g) return;
+  if(estaMarcado(g.key)) delete STATE_MARCAS.items[g.key];
+  else STATE_MARCAS.items[g.key] = { em: new Date().toISOString() };
+  saveStateMarcas();
+  const on = estaMarcado(g.key);
+  const btn = document.getElementById("marca-"+gi);
+  if(btn){ btn.classList.toggle("on", on); btn.textContent = on ? "✔ RESERVADO" : "Reservar"; btn.closest(".group-card").classList.toggle("marcado", on); }
 }
 function saveStateEncam(){
   try{
@@ -2346,6 +2376,7 @@ function showReport(name){
 /* =========================================================
    RELATÓRIO: Reserva por Acúmulo de Carga (≥10h)
 ========================================================= */
+let acumuloGruposTela = [];
 let acumuloEscopo = "todos"; // "todos" | "sugestivas"
 function isGestaoNegocios(r){
   return normalizeHeader(r.eixo||"").replace(/\s+/g," ").includes("GESTAO E NEGOCIOS");
@@ -2433,6 +2464,7 @@ function renderAcumulo10(){
     b.onclick = ()=>{ acumuloModo = b.dataset.modo; renderAcumulo10(); };
   });
 
+  acumuloGruposTela = groups;
   const totalVagas = groups.reduce((s,g)=>s+g.rows.length,0);
   const totalCarga = groups.reduce((s,g)=> s + (sug ? g.rows.reduce((a,r)=>a+r.total,0) : g.total),0);
   const pendentes = groups.reduce((s,g)=> s + g.rows.filter(r=>!isReservada(r)).length, 0);
@@ -2475,11 +2507,12 @@ function renderAcumulo10(){
         </tr>`;
       }).join("");
 
+    const marcado = estaMarcado(g.key);
     return `
-    <div class="group-card">
+    <div class="group-card${marcado?' marcado':''}">
       <div class="group-head" data-idx="${gi}">
         <div>
-          <div class="gtitle">${escapeHtml(g.uee)} <span style="color:var(--muted);font-weight:500;">— ${escapeHtml(g.municipio)} · Cód. ${codCell(g.codUnidade)}</span></div>
+          <div class="gtitle">${escapeHtml(g.uee)} <span style="color:var(--muted);font-weight:500;">— ${escapeHtml(g.municipio)} · Cód. ${codCell(g.codUnidade)}</span><button type="button" class="btn-marca${marcado?' on':''}" id="marca-${gi}" onclick="alternarMarca(${gi}, event)" title="Clique para marcar/desmarcar como reservado">${marcado?'✔ RESERVADO':'Reservar'}</button></div>
           <div class="gsub">${modalidadeTag} · ${g.rows.length} disciplina(s) · ${pendentesGrupo > 0 ? `<span style="color:var(--warn);font-weight:700;">${pendentesGrupo} pendente(s)</span>` : `<span style="color:var(--ok);font-weight:700;">tudo reservado</span>`}</div>
         </div>
         <div class="gtotal">${g.total}h<small>carga do grupo</small></div>
@@ -3134,6 +3167,7 @@ function atualizarStatusImportacao(){
 // 1) Carrega rápido do cache local deste navegador — funciona mesmo offline
 loadState();
 loadStateReservas();
+loadStateMarcas();
 loadStateEncam();
 atualizarStatusImportacao();
 refreshAllViews();
@@ -3169,6 +3203,14 @@ ouvirNuvem("reservas", data=>{
   try{ localStorage.setItem(RESERVAS_STORAGE_KEY, JSON.stringify(STATE_RESERVAS)); }catch(e){}
   atualizarStatusImportacao();
   refreshAllViews();
+});
+ouvirNuvem("marcas", data=>{
+  if(!data || !data.items) return;
+  if(data.updatedAt === STATE_MARCAS.updatedAt) return;
+  STATE_MARCAS = data;
+  try{ localStorage.setItem(MARCAS_STORAGE_KEY, JSON.stringify(STATE_MARCAS)); }catch(e){}
+  const el = document.getElementById("report-acumulo10");
+  if(el && el.style.display !== "none") renderAcumulo10();
 });
 ouvirNuvem("encaminhamentos", data=>{
   if(!Array.isArray(data.records)) return;
