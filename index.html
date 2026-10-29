@@ -191,7 +191,10 @@
   .btn-marca{margin-left:10px;padding:3px 11px;border-radius:20px;border:1.5px solid var(--border);background:#fff;color:var(--muted);font-size:11px;font-weight:700;cursor:pointer;vertical-align:middle;font-family:inherit;}
   .btn-marca:hover{border-color:var(--ok);color:var(--ok);}
   .btn-marca.on{background:#1e9e5a;border-color:#1e9e5a;color:#fff;}
+  .btn-marca.nao:hover{border-color:#c0392b;color:#c0392b;}
+  .btn-marca.nao.on{background:#c0392b;border-color:#c0392b;color:#fff;}
   .group-card.marcado{border-left:4px solid #1e9e5a;}
+  .group-card.marcado-nao{border-left:4px solid #c0392b;}
   @media print{ .btn-marca:not(.on){display:none !important;} .btn-marca.on{-webkit-print-color-adjust:exact;print-color-adjust:exact;} }
   .pill{padding:2px 8px;border-radius:20px;font-size:10.5px;font-weight:700;}
   .pill-yes{background:var(--ok-bg);color:var(--ok);}
@@ -1062,16 +1065,28 @@ function saveStateMarcas(){
   try{ localStorage.setItem(MARCAS_STORAGE_KEY, JSON.stringify(STATE_MARCAS)); }catch(e){}
   cloudSave("marcas", STATE_MARCAS);
 }
-function estaMarcado(key){ return !!(STATE_MARCAS.items && STATE_MARCAS.items[key]); }
-function alternarMarca(gi, ev){
+function estadoMarca(key){
+  const it = STATE_MARCAS.items && STATE_MARCAS.items[key];
+  if(!it) return "";
+  return it.estado === "N" ? "N" : "R"; // registros antigos (sem "estado") = Reservado
+}
+function estaMarcado(key){ return estadoMarca(key) === "R"; }
+function htmlBotoesMarca(gi, key){
+  const e = estadoMarca(key);
+  return `<button type="button" class="btn-marca${e==='R'?' on':''}" id="marcaR-${gi}" onclick="alternarMarca(${gi},'R',event)" title="Marcar/desmarcar como reservado">${e==='R'?'✔ RESERVADO':'Reservar'}</button>`
+       + `<button type="button" class="btn-marca nao${e==='N'?' on':''}" id="marcaN-${gi}" onclick="alternarMarca(${gi},'N',event)" title="Marcar/desmarcar como não reservar" style="margin-left:6px;">${e==='N'?'✖ NÃO RESERVAR':'Não reservar'}</button>`;
+}
+function alternarMarca(gi, tipo, ev){
   if(ev) ev.stopPropagation();
   const g = acumuloGruposTela[gi]; if(!g) return;
-  if(estaMarcado(g.key)) delete STATE_MARCAS.items[g.key];
-  else STATE_MARCAS.items[g.key] = { em: new Date().toISOString() };
+  if(estadoMarca(g.key) === tipo) delete STATE_MARCAS.items[g.key];
+  else STATE_MARCAS.items[g.key] = { estado: tipo, em: new Date().toISOString() };
   saveStateMarcas();
-  const on = estaMarcado(g.key);
-  const btn = document.getElementById("marca-"+gi);
-  if(btn){ btn.classList.toggle("on", on); btn.textContent = on ? "✔ RESERVADO" : "Reservar"; btn.closest(".group-card").classList.toggle("marcado", on); }
+  const e = estadoMarca(g.key);
+  const r = document.getElementById("marcaR-"+gi), n = document.getElementById("marcaN-"+gi);
+  if(r){ r.classList.toggle("on", e==="R"); r.textContent = e==="R" ? "✔ RESERVADO" : "Reservar"; }
+  if(n){ n.classList.toggle("on", e==="N"); n.textContent = e==="N" ? "✖ NÃO RESERVAR" : "Não reservar"; }
+  if(r){ const card = r.closest(".group-card"); card.classList.toggle("marcado", e==="R"); card.classList.toggle("marcado-nao", e==="N"); }
 }
 function saveStateEncam(){
   try{
@@ -2507,12 +2522,12 @@ function renderAcumulo10(){
         </tr>`;
       }).join("");
 
-    const marcado = estaMarcado(g.key);
+    const em = estadoMarca(g.key);
     return `
-    <div class="group-card${marcado?' marcado':''}">
+    <div class="group-card${em==='R'?' marcado':''}${em==='N'?' marcado-nao':''}">
       <div class="group-head" data-idx="${gi}">
         <div>
-          <div class="gtitle">${escapeHtml(g.uee)} <span style="color:var(--muted);font-weight:500;">— ${escapeHtml(g.municipio)} · Cód. ${codCell(g.codUnidade)}</span><button type="button" class="btn-marca${marcado?' on':''}" id="marca-${gi}" onclick="alternarMarca(${gi}, event)" title="Clique para marcar/desmarcar como reservado">${marcado?'✔ RESERVADO':'Reservar'}</button></div>
+          <div class="gtitle">${escapeHtml(g.uee)} <span style="color:var(--muted);font-weight:500;">— ${escapeHtml(g.municipio)} · Cód. ${codCell(g.codUnidade)}</span>${htmlBotoesMarca(gi, g.key)}</div>
           <div class="gsub">${modalidadeTag} · ${g.rows.length} disciplina(s) · ${pendentesGrupo > 0 ? `<span style="color:var(--warn);font-weight:700;">${pendentesGrupo} pendente(s)</span>` : `<span style="color:var(--ok);font-weight:700;">tudo reservado</span>`}</div>
         </div>
         <div class="gtotal">${g.total}h<small>carga do grupo</small></div>
