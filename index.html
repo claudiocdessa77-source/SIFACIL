@@ -166,6 +166,7 @@
     border-radius:20px;letter-spacing:.3px;}
   .badge-cat.cat-carencias{background:#e3e9f5;color:var(--navy);}
   .badge-cat.cat-reservas{background:var(--ok-bg);color:var(--ok);}
+  .badge-cat.cat-remocao{background:#fff1dc;color:#b45309;}
   .badge-cat.cat-encam{background:#ede7f6;color:#5e35b1;}
 
   .report-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;flex-wrap:wrap;gap:10px;}
@@ -339,6 +340,7 @@
     }
   }
 </style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 </head>
@@ -588,6 +590,12 @@
           <h3>Sugestivas a Reserva (≥10h) — sem as já reservadas</h3>
           <p>Mesmo critério do relatório de Acúmulo de Carga, porém exibindo apenas as disciplinas ainda <b>não reservadas</b> (SUGESTIVA A RESERVA). Linhas já RESERVADAS são retiradas.</p>
         </div>
+        <div class="report-card" data-report="remocao">
+          <span class="badge-cat cat-remocao">REMOÇÃO</span>
+          <div class="rc-icon">🔁</div>
+          <h3>Remoção — Reserva por Acúmulo de Carga (≥10h)</h3>
+          <p>Importe aqui a planilha de carências da Remoção (mesmas colunas, sem datas) e obtenha o mesmo relatório de acúmulo de carga: grupos ≥10h por unidade, com marcação de Reservar / Não reservar.</p>
+        </div>
         <div class="report-card" data-report="hierarquia">
           <span class="badge-cat cat-carencias">CARÊNCIAS</span>
           <div class="rc-icon">🗂️</div>
@@ -636,6 +644,18 @@
           <button class="btn btn-gold btn-sm" id="btnExportAcumulo">⬇ Exportar CSV</button>
           <button class="btn btn-primary btn-sm" id="btnPrintAcumulo">🖨️ Imprimir / PDF</button>
         </div>
+      </div>
+      <div class="card pad" id="remocaoImportBox" style="display:none;margin-bottom:16px;">
+        <h2 class="section-title" style="margin-bottom:6px;">Importar dados da Remoção</h2>
+        <p class="section-sub">Colunas esperadas: Reserva, NTE, Município, UEE, Cod. Unidade, Tipo, Eixo, Curso, Área, Motivo da Vaga, Disciplina, Servidor, Cadastro, MAT, VESP, NOT, Total, Candidatos Aprovados. As colunas são reconhecidas pelo nome do cabeçalho, em qualquer ordem. Esta base é independente da de Carências.</p>
+        <div class="dropzone" id="dropzoneRemocao">
+          <div class="icon">🔁</div>
+          <div><b>Clique para selecionar</b> ou arraste o arquivo da Remoção aqui</div>
+          <div class="small">Formatos aceitos: .xls (HTML), .xlsx, .csv, .txt, .html</div>
+          <input type="file" id="fileInputRemocao" accept=".xls,.xlsx,.html,.htm,.csv,.txt,.tsv">
+        </div>
+        <div id="importStatusRemocao" style="margin-top:8px;"></div>
+        <div style="margin-top:10px;"><button class="btn btn-danger btn-sm" id="btnClearRemocao" style="display:none;">🗑️ Limpar dados da Remoção</button></div>
       </div>
       <div class="card pad" style="margin-bottom:16px;">
         <h2 class="section-title" id="acmTitulo">Reserva por Acúmulo de Carga — Grupos com total ≥ 10h</h2>
@@ -1051,6 +1071,130 @@ async function loadStateReservasCloud(){
     }
   }
 }
+/* =========================================================
+   REMOÇÃO — base própria (mesmo relatório de Acúmulo de Carga)
+========================================================= */
+const REMOCAO_STORAGE_KEY = "sf_remocao_v1";
+let STATE_REMOCAO = { fileName:null, importedAt:null, records:[] };
+function loadStateRemocao(){
+  try{
+    const raw = localStorage.getItem(REMOCAO_STORAGE_KEY);
+    if(raw){ const p = JSON.parse(raw); if(p && Array.isArray(p.records)) STATE_REMOCAO = p; }
+  }catch(e){}
+}
+function saveStateRemocao(){
+  try{ localStorage.setItem(REMOCAO_STORAGE_KEY, JSON.stringify(STATE_REMOCAO)); }
+  catch(e){ showToast("⚠ Não consegui salvar os dados da Remoção no navegador."); }
+  cloudSave("remocao", STATE_REMOCAO);
+}
+const REMOCAO_CAMPOS = {
+  RESERVA:"reserva", NTE:"nte", MUNICIPIO:"municipio", UEE:"uee",
+  CODUNIDADE:"codUnidade", CODIGOUNIDADE:"codUnidade", CODIGODAUNIDADE:"codUnidade", CODIGO:"codUnidade",
+  TIPO:"tipo", EIXO:"eixo", CURSO:"curso", AREA:"area",
+  MOTIVODAVAGA:"motivo", MOTIVO:"motivo", DISCIPLINA:"disciplina", SERVIDOR:"servidor",
+  CADASTRO:"cadastro", MATRICULA:"cadastro", MAT:"mat", VESP:"vesp", NOT:"not", TOTAL:"total",
+  INICIODAVAGA:"inicioVaga", USUARIO:"usuario", DATADELANCAMENTO:"dataLancamento",
+  CANDIDATOSAPROVADOS:"aprovados"
+};
+function gridDeTextoDelimitado(text){
+  const linhas = text.replace(/\r/g,"").split("\n").filter(l=>l.trim());
+  if(!linhas.length) return [];
+  const amostra = linhas.slice(0,5).join("\n");
+  const delim = [ "\t", ";", "," ].map(d=>[d, (amostra.match(new RegExp(d==="\t"?"\t":d,"g"))||[]).length]).sort((a,b)=>b[1]-a[1])[0][0];
+  return linhas.map(l=> l.split(delim).map(c=>c.replace(/^"|"$/g,"").trim()));
+}
+function parseRemocaoGrid(grid){
+  let hIdx = -1, mapa = null;
+  for(let i=0;i<Math.min(grid.length,15);i++){
+    const m = {};
+    (grid[i]||[]).forEach((h,ci)=>{
+      const k = normalizeHeader(h).replace(/[^A-Z0-9]/g,"");
+      if(REMOCAO_CAMPOS[k] && m[REMOCAO_CAMPOS[k]]===undefined) m[REMOCAO_CAMPOS[k]] = ci;
+    });
+    if(m.codUnidade!==undefined && m.disciplina!==undefined){ hIdx = i; mapa = m; break; }
+  }
+  if(hIdx < 0) throw new Error('Não encontrei o cabeçalho da planilha (colunas "Cod. Unidade" e "Disciplina").');
+  const records = []; let skipped = 0;
+  for(let i=hIdx+1;i<grid.length;i++){
+    const row = grid[i] || [];
+    const get = f => mapa[f]!==undefined ? String(row[mapa[f]] ?? "").trim() : "";
+    const cod = get("codUnidade");
+    if(!/^\d+$/.test(cod) || row.some(c=>/SUBTOTAL/i.test(String(c||"")))){ skipped++; continue; }
+    const rec = {};
+    COLS.forEach(c=> rec[c] = get(c));
+    rec.aprovados = get("aprovados");
+    rec.mat = Number(rec.mat)||0; rec.vesp = Number(rec.vesp)||0; rec.not = Number(rec.not)||0;
+    rec.total = Number(rec.total) || (rec.mat + rec.vesp + rec.not);
+    rec._id = "m" + records.length;
+    const prof = !!(rec.eixo && rec.eixo.trim()) || !!(rec.curso && rec.curso.trim());
+    rec._modalidade = prof ? "Profissional" : "Básica";
+    if(prof){ rec._grupoChave = `${rec.codUnidade}|PROF|${rec.eixo}|${rec.curso}`; rec._grupoLabel = `${rec.eixo} — ${rec.curso}`; }
+    else { rec._grupoChave = `${rec.codUnidade}|BAS|${rec.area}`; rec._grupoLabel = rec.area || "(sem área informada)"; }
+    records.push(rec);
+  }
+  if(!records.length) throw new Error("Nenhum registro válido encontrado no arquivo.");
+  return { records, skipped };
+}
+function parseRemocaoBuffer(buffer){
+  const u8 = new Uint8Array(buffer.slice(0,4));
+  const zip = u8[0]===0x50 && u8[1]===0x4B;
+  const ole = u8[0]===0xD0 && u8[1]===0xCF;
+  if(zip || ole){
+    if(typeof XLSX === "undefined") throw new Error("Biblioteca de leitura de Excel indisponível (sem internet?). Salve o arquivo como .csv e tente novamente.");
+    const wb = XLSX.read(buffer, {type:"array"});
+    const ws = wb.Sheets[wb.SheetNames[0]];
+    return parseRemocaoGrid(XLSX.utils.sheet_to_json(ws, {header:1, raw:false, defval:""}));
+  }
+  const text = decodeSmartCharset(buffer);
+  if(/<table/i.test(text)) return parseRemocaoGrid(parseHtmlTableToGrid(text));
+  return parseRemocaoGrid(gridDeTextoDelimitado(text));
+}
+function handleFileRemocao(file){
+  const status = document.getElementById("importStatusRemocao");
+  status.innerHTML = "<span>Lendo arquivo…</span>";
+  const reader = new FileReader();
+  reader.onload = e=>{
+    try{
+      const { records, skipped } = parseRemocaoBuffer(e.target.result);
+      STATE_REMOCAO = { fileName:file.name, importedAt:new Date().toISOString(), records };
+      saveStateRemocao();
+      status.innerHTML = `<span class="status-ok">✔ ${records.length} registros da Remoção importados${skipped?` (${skipped} linhas de rodapé/inválidas ignoradas)`:""}.</span>`;
+      document.getElementById("btnClearRemocao").style.display = "inline-flex";
+      renderAcumulo10();
+    }catch(err){
+      status.innerHTML = `<span class="status-err">✖ Erro ao importar: ${escapeHtml(err.message)}</span>`;
+      console.error(err);
+    }
+  };
+  reader.onerror = ()=>{ status.innerHTML = '<span class="status-err">✖ Não foi possível ler o arquivo.</span>'; };
+  reader.readAsArrayBuffer(file);
+}
+function statusRemocaoInicial(){
+  const st = document.getElementById("importStatusRemocao");
+  const btn = document.getElementById("btnClearRemocao");
+  if(STATE_REMOCAO.records.length){
+    const dt = STATE_REMOCAO.importedAt ? new Date(STATE_REMOCAO.importedAt).toLocaleString("pt-BR") : "";
+    st.innerHTML = `<span class="status-ok">✔ ${STATE_REMOCAO.records.length} registros carregados — ${escapeHtml(STATE_REMOCAO.fileName||"")}${dt?" ("+dt+")":""}.</span>`;
+    btn.style.display = "inline-flex";
+  } else { st.innerHTML = ""; btn.style.display = "none"; }
+}
+(function initRemocaoUI(){
+  const dz = document.getElementById("dropzoneRemocao"), fi = document.getElementById("fileInputRemocao");
+  dz.addEventListener("click", ()=> fi.click());
+  fi.addEventListener("change", e=>{ if(e.target.files[0]) handleFileRemocao(e.target.files[0]); fi.value=""; });
+  ["dragenter","dragover"].forEach(ev=> dz.addEventListener(ev, e=>{ e.preventDefault(); dz.classList.add("drag"); }));
+  ["dragleave","drop"].forEach(ev=> dz.addEventListener(ev, e=>{ e.preventDefault(); dz.classList.remove("drag"); }));
+  dz.addEventListener("drop", e=>{ const f = e.dataTransfer.files[0]; if(f) handleFileRemocao(f); });
+  document.getElementById("btnClearRemocao").addEventListener("click", ()=>{
+    if(!confirm("Tem certeza que deseja apagar os dados da Remoção?")) return;
+    STATE_REMOCAO = { fileName:null, importedAt:null, records:[] };
+    try{ localStorage.removeItem(REMOCAO_STORAGE_KEY); }catch(e){}
+    cloudDelete("remocao");
+    statusRemocaoInicial();
+    renderAcumulo10();
+  });
+})();
+
 /* Marcações manuais de "RESERVADO" (botão no relatório de Acúmulo) — sincronizadas na nuvem */
 const MARCAS_STORAGE_KEY = "sf_marcas_v1";
 let STATE_MARCAS = { items: {}, updatedAt: null };
@@ -2365,8 +2509,11 @@ function showReport(name){
   }
   document.getElementById("reportList").style.display = "none";
   REPORT_PANELS.forEach(id=> document.getElementById(id).style.display = "none");
-  if(name === "acumulo10" || name === "sugestivas"){
+  if(name === "acumulo10" || name === "sugestivas" || name === "remocao"){
     acumuloEscopo = name === "sugestivas" ? "sugestivas" : "todos";
+    acumuloFonte = name === "remocao" ? "remocao" : "carencias";
+    document.getElementById("remocaoImportBox").style.display = acumuloFonte === "remocao" ? "block" : "none";
+    if(acumuloFonte === "remocao") statusRemocaoInicial();
     document.getElementById("report-acumulo10").style.display = "block";
     renderAcumulo10();
   } else if(name === "hierarquia"){
@@ -2391,6 +2538,7 @@ function showReport(name){
 /* =========================================================
    RELATÓRIO: Reserva por Acúmulo de Carga (≥10h)
 ========================================================= */
+let acumuloFonte = "carencias"; // "carencias" | "remocao"
 let acumuloGruposTela = [];
 let acumuloEscopo = "todos"; // "todos" | "sugestivas"
 function isGestaoNegocios(r){
@@ -2402,8 +2550,9 @@ function grupoChaveAcumulo(r){
 }
 function computeAcumulo10(){
   const groups = {};
-  STATE.records.forEach(r=>{
-    const key = grupoChaveAcumulo(r);
+  const prefixo = acumuloFonte === "remocao" ? "REM|" : "";
+  (acumuloFonte === "remocao" ? STATE_REMOCAO.records : STATE.records).forEach(r=>{
+    const key = prefixo + grupoChaveAcumulo(r);
     if(!groups[key]){
       groups[key] = {
         key,
@@ -2452,9 +2601,12 @@ function renderAcumulo10(){
       .map(g=> ({...g, rows: g.rows.filter(r=>!isReservada(r))}))
       .filter(g=> g.rows.length > 0);
   }
-  document.getElementById("acmTitulo").textContent = sug
-    ? "Sugestivas a Reserva — Grupos ≥ 10h (sem as já reservadas)"
-    : "Reserva por Acúmulo de Carga — Grupos com total ≥ 10h";
+  const rem = acumuloFonte === "remocao";
+  document.getElementById("acmTitulo").textContent = rem
+    ? "Remoção — Reserva por Acúmulo de Carga — Grupos com total ≥ 10h"
+    : sug
+      ? "Sugestivas a Reserva — Grupos ≥ 10h (sem as já reservadas)"
+      : "Reserva por Acúmulo de Carga — Grupos com total ≥ 10h";
   document.getElementById("acmNotaSug").style.display = sug ? "inline" : "none";
   const container = document.getElementById("acumuloGroups");
   const emptyEl = document.getElementById("acumuloEmpty");
@@ -2494,7 +2646,9 @@ function renderAcumulo10(){
     emptyEl.style.display = "block";
     emptyEl.innerHTML = buscaTxt
       ? `<div class="big">🔍</div><div>Nenhuma unidade encontrada para "${escapeHtml(buscaInput.value.trim())}".</div>`
-      : `<div class="big">✅</div><div>Nenhum grupo atingiu 10h de carga somada com os dados atuais.</div>`;
+      : rem && !STATE_REMOCAO.records.length
+        ? `<div class="big">📥</div><div>Importe acima a planilha da Remoção para gerar o relatório.</div>`
+        : `<div class="big">✅</div><div>Nenhum grupo atingiu 10h de carga somada com os dados atuais.</div>`;
     return;
   }
   emptyEl.style.display = "none";
@@ -2562,7 +2716,7 @@ function renderAcumulo10(){
         ]);
       });
     });
-    downloadCsv(sug ? "relatorio_sugestivas_reserva_10h.csv" : "relatorio_acumulo_10h.csv", rows);
+    downloadCsv(rem ? "relatorio_remocao_acumulo_10h.csv" : sug ? "relatorio_sugestivas_reserva_10h.csv" : "relatorio_acumulo_10h.csv", rows);
   };
 }
 
@@ -3183,6 +3337,7 @@ function atualizarStatusImportacao(){
 loadState();
 loadStateReservas();
 loadStateMarcas();
+loadStateRemocao();
 loadStateEncam();
 atualizarStatusImportacao();
 refreshAllViews();
@@ -3218,6 +3373,14 @@ ouvirNuvem("reservas", data=>{
   try{ localStorage.setItem(RESERVAS_STORAGE_KEY, JSON.stringify(STATE_RESERVAS)); }catch(e){}
   atualizarStatusImportacao();
   refreshAllViews();
+});
+ouvirNuvem("remocao", data=>{
+  if(!Array.isArray(data.records)) return;
+  if(data.importedAt === STATE_REMOCAO.importedAt && data.fileName === STATE_REMOCAO.fileName) return;
+  STATE_REMOCAO = data;
+  try{ localStorage.setItem(REMOCAO_STORAGE_KEY, JSON.stringify(STATE_REMOCAO)); }catch(e){}
+  const el = document.getElementById("report-acumulo10");
+  if(el && el.style.display !== "none" && acumuloFonte === "remocao"){ statusRemocaoInicial(); renderAcumulo10(); }
 });
 ouvirNuvem("marcas", data=>{
   if(!data || !data.items) return;
