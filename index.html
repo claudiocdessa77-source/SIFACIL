@@ -200,6 +200,10 @@
   .pill{padding:2px 8px;border-radius:20px;font-size:10.5px;font-weight:700;}
   .pill-yes{background:var(--ok-bg);color:var(--ok);}
   .pill-no{background:var(--warn-bg);color:var(--warn);}
+  .cc-input{width:100%;min-width:90px;box-sizing:border-box;padding:4px 6px;border:1px solid var(--border);border-radius:5px;font-size:12px;font-family:inherit;background:#fffdf5;}
+  .cc-input:focus{outline:2px solid var(--gold);background:#fff;}
+  th.cc-th{background:#fff7e0;color:var(--navy3) !important;}
+  @media print{ .cc-input{border:1px solid #999 !important;background:#fff !important;min-height:18px;} th.cc-th{-webkit-print-color-adjust:exact;print-color-adjust:exact;} }
   .pill-abaixo{background:#eef0f4;color:#5b6577;}
   .gtotal.abaixo{color:#8a93a3 !important;}
   .nte-head{margin:22px 0 8px;padding:10px 16px;background:var(--navy);color:#fff;border-radius:8px;display:flex;justify-content:space-between;align-items:center;font-weight:800;font-size:14px;break-after:avoid;}
@@ -655,6 +659,8 @@
           <button class="btn btn-outline btn-sm" id="btnExpandAll">Expandir todos</button>
           <button class="btn btn-outline btn-sm" id="btnCollapseAll">Recolher todos</button>
           <button class="btn btn-gold btn-sm" id="btnExportAcumulo">⬇ Exportar CSV</button>
+          <button class="btn btn-gold btn-sm" id="btnExcelAcumulo">⬇ Excel (.xlsx)</button>
+          <button class="btn btn-outline btn-sm" id="btnPdfAcumulo" style="display:none;">📄 PDF (relatório completo)</button>
           <button class="btn btn-primary btn-sm" id="btnPrintAcumulo">🖨️ Imprimir / PDF</button>
         </div>
       </div>
@@ -669,6 +675,14 @@
         </div>
         <div id="importStatusRemocao" style="margin-top:8px;"></div>
         <div style="margin-top:10px;"><button class="btn btn-danger btn-sm" id="btnClearRemocao" style="display:none;">🗑️ Limpar dados da Remoção</button></div>
+      </div>
+      <div class="card pad no-print" id="colCustomBox" style="display:none;margin-bottom:16px;">
+        <h2 class="section-title" style="margin-bottom:6px;">Colunas personalizadas</h2>
+        <p class="section-sub">Informe o nome de até duas colunas extras. Elas entram no <b>final</b> de cada linha do relatório, podem ser preenchidas na própria tela (salvas na nuvem) e saem no PDF e no Excel. Deixe em branco para não usar.</p>
+        <div style="display:flex;flex-wrap:wrap;gap:12px;">
+          <input type="text" id="ccNome0" maxlength="40" placeholder="Nome da coluna 1 (ex.: Observação)" style="flex:1;min-width:220px;padding:9px 12px;border:1px solid var(--border);border-radius:7px;font-size:13px;">
+          <input type="text" id="ccNome1" maxlength="40" placeholder="Nome da coluna 2 (ex.: Responsável)" style="flex:1;min-width:220px;padding:9px 12px;border:1px solid var(--border);border-radius:7px;font-size:13px;">
+        </div>
       </div>
       <div class="card pad" style="margin-bottom:16px;">
         <h2 class="section-title" id="acmTitulo">Reserva por Acúmulo de Carga — Grupos com total ≥ 10h</h2>
@@ -1206,6 +1220,42 @@ function statusRemocaoInicial(){
     cloudDelete("remocao");
     statusRemocaoInicial();
     renderAcumulo10();
+  });
+})();
+
+/* Colunas personalizadas do relatório "todas as somas" */
+const CC_STORAGE_KEY = "sf_colcustom_v1";
+let STATE_CC = { nomes:["",""], valores:{}, updatedAt:null };
+function loadStateCC(){
+  try{ const raw = localStorage.getItem(CC_STORAGE_KEY); if(raw){ const p = JSON.parse(raw); if(p && p.nomes) STATE_CC = p; } }catch(e){}
+}
+let ccTimer = null;
+function saveStateCC(){
+  STATE_CC.updatedAt = new Date().toISOString();
+  try{ localStorage.setItem(CC_STORAGE_KEY, JSON.stringify(STATE_CC)); }catch(e){}
+  clearTimeout(ccTimer);
+  ccTimer = setTimeout(()=> cloudSave("colcustom", STATE_CC), 700);
+}
+function ccAtivas(){ return [0,1].filter(i=> (STATE_CC.nomes[i]||"").trim()).map(i=>({i, nome:STATE_CC.nomes[i].trim()})); }
+function ccRowKey(g, r){ return [g.key, r.disciplina, r.cadastro, r.motivo, r.total].join("|"); }
+function salvarValorCC(el){
+  const k = el.dataset.k, i = Number(el.dataset.i);
+  const arr = STATE_CC.valores[k] || ["",""];
+  arr[i] = el.value;
+  if(!arr[0] && !arr[1]) delete STATE_CC.valores[k]; else STATE_CC.valores[k] = arr;
+  saveStateCC();
+}
+let ccRenderTimer = null;
+(function initCC(){
+  [0,1].forEach(i=>{
+    const el = document.getElementById("ccNome"+i);
+    el.value = STATE_CC.nomes[i] || "";
+    el.addEventListener("input", ()=>{
+      STATE_CC.nomes[i] = el.value;
+      saveStateCC();
+      clearTimeout(ccRenderTimer);
+      ccRenderTimer = setTimeout(renderAcumulo10, 300);
+    });
   });
 })();
 
@@ -2527,6 +2577,8 @@ function showReport(name){
     acumuloEscopo = name === "sugestivas" ? "sugestivas" : name === "somasNte" ? "completo" : "todos";
     acumuloFonte = name === "remocao" ? "remocao" : "carencias";
     document.getElementById("remocaoImportBox").style.display = acumuloFonte === "remocao" ? "block" : "none";
+    document.getElementById("colCustomBox").style.display = acumuloEscopo === "completo" ? "block" : "none";
+    document.getElementById("btnPdfAcumulo").style.display = acumuloEscopo === "completo" ? "inline-flex" : "none";
     if(acumuloFonte === "remocao") statusRemocaoInicial();
     document.getElementById("report-acumulo10").style.display = "block";
     renderAcumulo10();
@@ -2685,6 +2737,7 @@ function renderAcumulo10(){
     });
   }
   const resumo = x => `${x.grupos} grupo(s) · ${x.vagas} vaga(s) · ${x.carga}h · ${x.mais10} ≥10h`;
+  const ccCols = completo ? ccAtivas() : [];
   let ultNte = null, ultMun = null;
   container.innerHTML = groups.map((g, gi)=>{
     let cab = "";
@@ -2711,6 +2764,7 @@ function renderAcumulo10(){
           <td>${r.mat}</td><td>${r.vesp}</td><td>${r.not}</td>
           <td><b>${r.total}</b></td>
           <td>${already ? '<span class="pill pill-yes">RESERVADA</span>' : (g.total >= 10 ? '<span class="pill pill-no">SUGESTIVA A RESERVA</span>' : '<span class="pill pill-abaixo">ABAIXO DE 10h</span>')}</td>
+          ${ccCols.map(c=>{ const k = ccRowKey(g, r); const v = (STATE_CC.valores[k]||[])[c.i] || ""; return `<td><input type="text" class="cc-input" data-k="${escapeHtml(k)}" data-i="${c.i}" value="${escapeHtml(v)}" oninput="salvarValorCC(this)" aria-label="${escapeHtml(c.nome)}"></td>`; }).join("")}
         </tr>`;
       }).join("");
 
@@ -2726,7 +2780,7 @@ function renderAcumulo10(){
       </div>
       <div class="group-body" id="gbody-${gi}">
         <table class="detail">
-          <thead><tr><th>Disciplina${g.porEixo?" / Curso":""}</th><th>Motivo</th><th>Servidor</th><th>Matrícula</th><th>MAT</th><th>VESP</th><th>NOT</th><th>Total</th><th>Status</th></tr></thead>
+          <thead><tr><th>Disciplina${g.porEixo?" / Curso":""}</th><th>Motivo</th><th>Servidor</th><th>Matrícula</th><th>MAT</th><th>VESP</th><th>NOT</th><th>Total</th><th>Status</th>${ccCols.map(c=>`<th class="cc-th">${escapeHtml(c.nome)}</th>`).join("")}</tr></thead>
           <tbody>${rowsHtml}</tbody>
         </table>
       </div>
@@ -2742,19 +2796,42 @@ function renderAcumulo10(){
   document.getElementById("btnExpandAll").onclick = ()=> container.querySelectorAll(".group-body").forEach(b=>b.classList.add("open"));
   document.getElementById("btnCollapseAll").onclick = ()=> container.querySelectorAll(".group-body").forEach(b=>b.classList.remove("open"));
   document.getElementById("btnPrintAcumulo").onclick = ()=> window.print();
-  document.getElementById("btnExportAcumulo").onclick = ()=>{
-    const header = ["NTE","Município","Unidade","Cód. Unidade","Modalidade","Área/Eixo","Curso","Disciplina","Motivo","Servidor","Matrícula","MAT","VESP","NOT","Total","Carga do Grupo","Status Atual","Recomendação"];
+  const montarLinhas = ()=>{
+    const header = ["NTE","Município","Unidade","Cód. Unidade","Modalidade","Área/Eixo","Curso","Disciplina","Motivo","Servidor","Matrícula","MAT","VESP","NOT","Total","Carga do Grupo","Status Atual","Recomendação","Marcação", ...ccCols.map(c=>c.nome)];
     const rows = [header];
     groups.forEach(g=>{
+      const em = estadoMarca(g.key);
       g.rows.forEach(r=>{
         rows.push([
           g.nte, g.municipio, g.uee, g.codUnidade, g.modalidade, (g.modalidade==="Profissional"?g.eixo:g.area),
           g.curso || "", r.disciplina, r.motivo, r.servidor, r.cadastro, r.mat, r.vesp, r.not, r.total, g.total,
-          r.reserva, isReservada(r) ? "RESERVADA" : (g.total >= 10 ? "SUGESTIVA A RESERVA" : "ABAIXO DE 10h")
+          r.reserva, isReservada(r) ? "RESERVADA" : (g.total >= 10 ? "SUGESTIVA A RESERVA" : "ABAIXO DE 10h"),
+          em==="R" ? "RESERVADO" : em==="N" ? "NÃO RESERVAR" : "",
+          ...ccCols.map(c=> (STATE_CC.valores[ccRowKey(g, r)]||[])[c.i] || "")
         ]);
       });
     });
-    downloadCsv(completo ? "relatorio_acumulo_todas_somas_nte_municipio.csv" : rem ? "relatorio_remocao_acumulo_10h.csv" : sug ? "relatorio_sugestivas_reserva_10h.csv" : "relatorio_acumulo_10h.csv", rows);
+    return rows;
+  };
+  const nomeBase = completo ? "relatorio_acumulo_todas_somas_nte_municipio" : rem ? "relatorio_remocao_acumulo_10h" : sug ? "relatorio_sugestivas_reserva_10h" : "relatorio_acumulo_10h";
+  document.getElementById("btnExportAcumulo").onclick = ()=> downloadCsv(nomeBase + ".csv", montarLinhas());
+  document.getElementById("btnExcelAcumulo").onclick = ()=>{
+    if(typeof XLSX === "undefined"){ showToast("⚠ Biblioteca de Excel indisponível (sem internet?). Use Exportar CSV."); return; }
+    const rows = montarLinhas();
+    const ws = XLSX.utils.aoa_to_sheet(rows);
+    const larg = [6,18,38,12,14,28,24,34,26,28,12,6,6,6,7,10,22,16,16, ...ccCols.map(()=>28)];
+    ws["!cols"] = larg.map(w=>({wch:w}));
+    ws["!autofilter"] = { ref: XLSX.utils.encode_range({s:{r:0,c:0}, e:{r:rows.length-1, c:rows[0].length-1}}) };
+    ws["!freeze"] = { xSplit:0, ySplit:1 };
+    ws["!views"] = [{ state:"frozen", ySplit:1 }];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Acúmulo de Carga");
+    XLSX.writeFile(wb, nomeBase + ".xlsx");
+  };
+  document.getElementById("btnPdfAcumulo").onclick = ()=>{
+    window.__printTudo = true;
+    showToast("Na janela de impressão, escolha “Salvar como PDF” e orientação paisagem.");
+    setTimeout(()=> window.print(), 400);
   };
 }
 
@@ -3322,7 +3399,7 @@ window.addEventListener("beforeprint", ()=>{
   } else {
     document.querySelectorAll("#uniFichas .ficha-body, #ruFichas .ficha-body").forEach(b=> b.classList.add("print-force-open"));
   }
-  const algumGrupoAberto = document.querySelectorAll(".group-card .group-body.open").length > 0;
+  const algumGrupoAberto = !window.__printTudo && document.querySelectorAll(".group-card .group-body.open").length > 0;
   if(algumGrupoAberto){
     document.querySelectorAll(".group-card").forEach(card=>{
       const body = card.querySelector(".group-body");
@@ -3333,6 +3410,7 @@ window.addEventListener("beforeprint", ()=>{
   }
 });
 window.addEventListener("afterprint", ()=>{
+  window.__printTudo = false;
   document.querySelectorAll("#uniFichas .ficha.print-hide, #ruFichas .ficha.print-hide").forEach(f=> f.classList.remove("print-hide"));
   document.querySelectorAll(".group-card.print-hide").forEach(c=> c.classList.remove("print-hide"));
   document.querySelectorAll(".print-force-open").forEach(el=> el.classList.remove("print-force-open"));
@@ -3375,6 +3453,8 @@ function atualizarStatusImportacao(){
 loadState();
 loadStateReservas();
 loadStateMarcas();
+loadStateCC();
+[0,1].forEach(i=>{ const el = document.getElementById("ccNome"+i); if(el) el.value = STATE_CC.nomes[i] || ""; });
 loadStateRemocao();
 loadStateEncam();
 atualizarStatusImportacao();
@@ -3419,6 +3499,17 @@ ouvirNuvem("remocao", data=>{
   try{ localStorage.setItem(REMOCAO_STORAGE_KEY, JSON.stringify(STATE_REMOCAO)); }catch(e){}
   const el = document.getElementById("report-acumulo10");
   if(el && el.style.display !== "none" && acumuloFonte === "remocao"){ statusRemocaoInicial(); renderAcumulo10(); }
+});
+ouvirNuvem("colcustom", data=>{
+  if(!data || !data.nomes) return;
+  if(data.updatedAt === STATE_CC.updatedAt) return;
+  const ativo = document.activeElement;
+  if(ativo && (ativo.classList.contains("cc-input") || (ativo.id||"").startsWith("ccNome"))) return; // não interrompe a digitação
+  STATE_CC = data;
+  try{ localStorage.setItem(CC_STORAGE_KEY, JSON.stringify(STATE_CC)); }catch(e){}
+  [0,1].forEach(i=>{ const el = document.getElementById("ccNome"+i); if(el) el.value = STATE_CC.nomes[i] || ""; });
+  const el = document.getElementById("report-acumulo10");
+  if(el && el.style.display !== "none") renderAcumulo10();
 });
 ouvirNuvem("marcas", data=>{
   if(!data || !data.items) return;
