@@ -352,6 +352,7 @@
   }
 </style>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 </head>
@@ -2815,18 +2816,84 @@ function renderAcumulo10(){
   };
   const nomeBase = completo ? "relatorio_acumulo_todas_somas_nte_municipio" : rem ? "relatorio_remocao_acumulo_10h" : sug ? "relatorio_sugestivas_reserva_10h" : "relatorio_acumulo_10h";
   document.getElementById("btnExportAcumulo").onclick = ()=> downloadCsv(nomeBase + ".csv", montarLinhas());
-  document.getElementById("btnExcelAcumulo").onclick = ()=>{
-    if(typeof XLSX === "undefined"){ showToast("⚠ Biblioteca de Excel indisponível (sem internet?). Use Exportar CSV."); return; }
+  document.getElementById("btnExcelAcumulo").onclick = async ()=>{
     const rows = montarLinhas();
-    const ws = XLSX.utils.aoa_to_sheet(rows);
+    // Cada grupo (bloco de reserva da unidade) = uma "vaga" colorida; linhas por grupo, na mesma ordem de montarLinhas()
+    const grupoDaLinha = [];
+    groups.forEach((g, gi)=> g.rows.forEach(()=> grupoDaLinha.push(gi)));
+
+    if(typeof ExcelJS === "undefined"){
+      if(typeof XLSX === "undefined"){ showToast("⚠ Biblioteca de Excel indisponível (sem internet?). Use Exportar CSV."); return; }
+      const ws0 = XLSX.utils.aoa_to_sheet(rows);
+      const wb0 = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb0, ws0, "Acúmulo de Carga");
+      XLSX.writeFile(wb0, nomeBase + ".xlsx");
+      showToast("Gerado sem cores (biblioteca de formatação indisponível).");
+      return;
+    }
+    const PALETA = ["FFE8F0FE","FFFFF4D6","FFE6F4EA","FFFCE8E6","FFEFE7F6","FFE0F4F4"];
+    const wb = new ExcelJS.Workbook();
+    wb.creator = "SIFACIL";
+    const ws = wb.addWorksheet("Acúmulo de Carga", { views:[{ state:"frozen", ySplit:1 }] });
     const larg = [6,18,38,12,14,28,24,34,26,28,12,6,6,6,7,10,22,16,16, ...ccCols.map(()=>28)];
-    ws["!cols"] = larg.map(w=>({wch:w}));
-    ws["!autofilter"] = { ref: XLSX.utils.encode_range({s:{r:0,c:0}, e:{r:rows.length-1, c:rows[0].length-1}}) };
-    ws["!freeze"] = { xSplit:0, ySplit:1 };
-    ws["!views"] = [{ state:"frozen", ySplit:1 }];
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, "Acúmulo de Carga");
-    XLSX.writeFile(wb, nomeBase + ".xlsx");
+    ws.columns = larg.map(w=>({ width:w }));
+    const fino = { style:"thin", color:{argb:"FFBFC6D2"} };
+    const grosso = { style:"medium", color:{argb:"FF122744"} };
+    rows.forEach((r, ri)=>{
+      const row = ws.addRow(r);
+      if(ri === 0){
+        row.height = 30;
+        row.eachCell((c, ci)=>{
+          const custom = ci > 19;
+          c.font = { bold:true, color:{argb: custom ? "FF122744" : "FFFFFFFF"}, size:11 };
+          c.fill = { type:"pattern", pattern:"solid", fgColor:{argb: custom ? "FFF2C94C" : "FF122744"} };
+          c.alignment = { vertical:"middle", horizontal:"center", wrapText:true };
+          c.border = { top:fino, left:fino, bottom:fino, right:fino };
+        });
+        return;
+      }
+      const gi = grupoDaLinha[ri-1];
+      const g = groups[gi];
+      const primeira = ri === 1 || grupoDaLinha[ri-2] !== gi;
+      const cor = PALETA[gi % PALETA.length];
+      row.eachCell({ includeEmpty:true }, (c, ci)=>{
+        if(ci > rows[0].length) return;
+        c.fill = { type:"pattern", pattern:"solid", fgColor:{argb:cor} };
+        c.alignment = { vertical:"top", wrapText:true, horizontal: (ci>=12 && ci<=16) ? "center" : "left" };
+        c.border = { top: primeira ? grosso : fino, left:fino, bottom:fino, right:fino };
+        c.font = { size:10, bold: ci === 16 };
+      });
+      // Status (col 17) e Marcação (col 19) com cor própria
+      const st = String(r[17]||"");
+      const stCell = row.getCell(18); // coluna "Recomendação"
+      const stTxt = String(r[17] || "");
+      const corStatus = stTxt === "RESERVADA" ? ["FF1E9E5A","FFFFFFFF"] : stTxt === "SUGESTIVA A RESERVA" ? ["FFF59E0B","FF3B2A00"] : ["FFD1D5DB","FF374151"];
+      stCell.fill = { type:"pattern", pattern:"solid", fgColor:{argb:corStatus[0]} };
+      stCell.font = { bold:true, size:10, color:{argb:corStatus[1]} };
+      stCell.alignment = { vertical:"top", horizontal:"center", wrapText:true };
+      const mk = String(r[18]||"");
+      if(mk){
+        const mc = row.getCell(19);
+        mc.fill = { type:"pattern", pattern:"solid", fgColor:{argb: mk === "RESERVADO" ? "FF1E9E5A" : "FFC0392B"} };
+        mc.font = { bold:true, size:10, color:{argb:"FFFFFFFF"} };
+        mc.alignment = { vertical:"top", horizontal:"center", wrapText:true };
+      }
+    });
+    ws.autoFilter = { from:{row:1,column:1}, to:{row:1,column:rows[0].length} };
+    // Legenda
+    const wl = wb.addWorksheet("Legenda");
+    wl.columns = [{width:28},{width:70}];
+    wl.addRow(["Cor da linha","Cada bloco de cor = um grupo de carga (uma vaga/reserva da unidade). Linhas de mesma cor pertencem ao mesmo grupo; a linha com borda superior grossa marca o início de um novo grupo."]);
+    wl.addRow(["RESERVADA","Disciplina já reservada"]).getCell(1).fill = { type:"pattern", pattern:"solid", fgColor:{argb:"FF1E9E5A"} };
+    wl.addRow(["SUGESTIVA A RESERVA","Grupo com 10h ou mais, ainda não reservado"]).getCell(1).fill = { type:"pattern", pattern:"solid", fgColor:{argb:"FFF59E0B"} };
+    wl.addRow(["ABAIXO DE 10h","Grupo com menos de 10h de carga somada"]).getCell(1).fill = { type:"pattern", pattern:"solid", fgColor:{argb:"FFD1D5DB"} };
+    wl.eachRow(r=> r.eachCell(c=>{ c.alignment = { vertical:"top", wrapText:true }; }));
+    const buf = await wb.xlsx.writeBuffer();
+    const blob = new Blob([buf], { type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = nomeBase + ".xlsx";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(()=> URL.revokeObjectURL(url), 2000);
   };
   document.getElementById("btnPdfAcumulo").onclick = ()=>{
     window.__printTudo = true;
